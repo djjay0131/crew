@@ -1,6 +1,15 @@
 """Tests for crew models module."""
 
-from crew.models import Task, status_glyph
+from unittest.mock import patch
+
+from crew.models import (
+    VALID_PRIORITIES,
+    VALID_STATUSES,
+    Task,
+    create_task,
+    status_glyph,
+    update_task,
+)
 
 
 def test_status_glyph_returns_checkmark_for_done() -> None:
@@ -62,3 +71,154 @@ def test_status_glyph_returns_circle_for_unknown_status() -> None:
     """Any status value other than 'done' should return the circle glyph."""
     task: Task = {"id": "1", "title": "Test", "status": "in-progress"}
     assert status_glyph(task) == "○"
+
+
+# --- Constants ---
+
+
+def test_valid_statuses_contains_todo_and_done() -> None:
+    """VALID_STATUSES should list the two task states."""
+    assert VALID_STATUSES == ["todo", "done"]
+
+
+def test_valid_priorities_contains_three_levels() -> None:
+    """VALID_PRIORITIES should list high, medium, low."""
+    assert VALID_PRIORITIES == ["high", "medium", "low"]
+
+
+# --- create_task ---
+
+
+def test_create_task_returns_task_with_defaults() -> None:
+    """create_task with only title should fill all defaults."""
+    task = create_task("My task")
+    assert task["title"] == "My task"
+    assert task["status"] == "todo"
+    assert task["priority"] is None
+    assert task["due_date"] is None
+    assert task["tags"] == []
+    assert task["notes"] == ""
+    assert task["agent_output"] is None
+    assert len(task["id"]) == 8
+    assert task["created_at"]  # non-empty ISO string
+
+
+def test_create_task_accepts_all_fields() -> None:
+    """create_task should accept and store all optional fields."""
+    task = create_task(
+        title="Full task",
+        status="done",
+        priority="high",
+        due_date="2026-04-01",
+        tags=["urgent", "bug"],
+        notes="Fix ASAP",
+    )
+    assert task["title"] == "Full task"
+    assert task["status"] == "done"
+    assert task["priority"] == "high"
+    assert task["due_date"] == "2026-04-01"
+    assert task["tags"] == ["urgent", "bug"]
+    assert task["notes"] == "Fix ASAP"
+
+
+def test_create_task_generates_unique_ids() -> None:
+    """Two calls to create_task should produce different IDs."""
+    t1 = create_task("Task 1")
+    t2 = create_task("Task 2")
+    assert t1["id"] != t2["id"]
+
+
+def test_create_task_avoids_id_collision() -> None:
+    """create_task should regenerate ID if it collides with existing_ids."""
+    colliding_id = "abcd1234"
+    safe_id = "efgh5678"
+
+    with patch("crew.models.uuid.uuid4") as mock_uuid:
+        # First call returns colliding hex, second returns safe hex
+        mock_obj_collide = type("", (), {"hex": colliding_id * 4})()
+        mock_obj_safe = type("", (), {"hex": safe_id * 4})()
+        mock_uuid.side_effect = [mock_obj_collide, mock_obj_safe]
+
+        task = create_task("Test", existing_ids={colliding_id})
+        assert task["id"] == safe_id
+
+
+def test_create_task_without_existing_ids_skips_check() -> None:
+    """create_task with no existing_ids should not error."""
+    task = create_task("No check")
+    assert len(task["id"]) == 8
+
+
+def test_create_task_tags_default_to_empty_list() -> None:
+    """Passing None for tags should default to empty list."""
+    task = create_task("Test", tags=None)
+    assert task["tags"] == []
+
+
+def test_create_task_sets_created_at_timestamp() -> None:
+    """created_at should be a valid ISO format timestamp."""
+    from datetime import datetime
+
+    task = create_task("Test")
+    # Should not raise
+    datetime.fromisoformat(task["created_at"])
+
+
+# --- update_task ---
+
+
+def test_update_task_changes_specified_field() -> None:
+    """update_task should change only the specified field."""
+    task: Task = {
+        "id": "abc",
+        "title": "Old title",
+        "status": "todo",
+        "priority": "high",
+        "notes": "Some notes",
+        "tags": ["bug"],
+    }
+    updated = update_task(task, title="New title")
+    assert updated["title"] == "New title"
+    assert updated["priority"] == "high"
+    assert updated["notes"] == "Some notes"
+    assert updated["tags"] == ["bug"]
+    assert updated["status"] == "todo"
+
+
+def test_update_task_changes_multiple_fields() -> None:
+    """update_task should change multiple fields at once."""
+    task: Task = {"id": "abc", "title": "Old", "status": "todo", "priority": "low"}
+    updated = update_task(task, title="New", status="done", priority="high")
+    assert updated["title"] == "New"
+    assert updated["status"] == "done"
+    assert updated["priority"] == "high"
+
+
+def test_update_task_can_set_field_to_none() -> None:
+    """update_task should be able to clear a field by setting it to None."""
+    task: Task = {
+        "id": "abc",
+        "title": "Test",
+        "priority": "high",
+        "due_date": "2026-04-01",
+    }
+    updated = update_task(task, priority=None, due_date=None)
+    assert updated["priority"] is None
+    assert updated["due_date"] is None
+    assert updated["title"] == "Test"
+
+
+def test_update_task_preserves_id_and_created_at() -> None:
+    """update_task should never change id or created_at."""
+    task: Task = {"id": "abc", "title": "Test", "created_at": "2026-03-24T10:00:00"}
+    updated = update_task(task, title="Changed")
+    assert updated["id"] == "abc"
+    assert updated["created_at"] == "2026-03-24T10:00:00"
+
+
+def test_update_task_with_no_changes_returns_copy() -> None:
+    """update_task with no changes should return an equivalent copy."""
+    task: Task = {"id": "abc", "title": "Test", "status": "todo"}
+    updated = update_task(task)
+    assert updated == task
+    assert updated is not task
