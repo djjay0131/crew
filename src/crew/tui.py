@@ -26,6 +26,7 @@ from crew.models import (
     Task,
     create_task,
     status_glyph,
+    toggle_status,
     update_task,
 )
 
@@ -86,6 +87,21 @@ class TaskItem(ListItem):
             badge = f" [{color}][{p}][/]"
         title = self.task_data.get("title", "")
         yield Label(f"  [{glyph_color}]{glyph}[/]  {title}{badge}")
+
+    def refresh_label(self) -> None:
+        """Re-render the label from current task_data."""
+        glyph = status_glyph(self.task_data)
+        glyph_color = (
+            "#888888" if self.task_data.get("status") == "done" else "#e8a838"
+        )
+        badge = ""
+        if p := self.task_data.get("priority"):
+            color = self.PRIORITY_COLORS.get(p, "dim")
+            badge = f" [{color}][{p}][/]"
+        title = self.task_data.get("title", "")
+        self.query_one(Label).update(
+            f"  [{glyph_color}]{glyph}[/]  {title}{badge}"
+        )
 
     @on(Click)
     def on_click(self) -> None:
@@ -746,6 +762,7 @@ class CrewApp(App[None]):
         ("A", "modal_add", "Add (full)"),
         ("e", "inline_edit", "Edit"),
         ("E", "modal_edit", "Edit (full)"),
+        ("x", "toggle_done", "Done"),
         ("d", "delete_task", "Delete"),
         ("delete", "delete_task", "Delete"),
         ("D", "delete_task_permanent", "Delete (perm)"),
@@ -990,6 +1007,38 @@ class CrewApp(App[None]):
                 task_list.append(TaskItem(task))
             else:
                 task_list.append(TaskItem(item_data))
+
+    # --- Toggle done ---
+
+    def action_toggle_done(self) -> None:
+        """Toggle the selected task's status between todo and done."""
+        if self.query_one("#splash-container").display:
+            return
+        task_item = self._get_selected_task_item()
+        if task_item is None:
+            return
+        original = task_item.task_data
+        toggled = toggle_status(original)
+        task_item.task_data = toggled
+        task_item.refresh_label()
+        self._persist_toggle(task_item, original)
+
+    @work
+    async def _persist_toggle(
+        self, task_item: TaskItem, original: Task
+    ) -> None:
+        """Save the toggled task to disk. Revert UI on failure."""
+        from crew.config import load_tasks, save_tasks
+
+        try:
+            task = task_item.task_data
+            tasks = load_tasks()
+            tasks = [task if t["id"] == task["id"] else t for t in tasks]
+            save_tasks(tasks)
+        except Exception:
+            task_item.task_data = original
+            task_item.refresh_label()
+            self.notify("Failed to save", severity="error")
 
     # --- Delete task ---
 

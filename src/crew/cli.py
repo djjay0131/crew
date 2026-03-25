@@ -150,6 +150,25 @@ def edit(
 
 @main.command()
 @click.argument("task_id")
+def done(task_id: str) -> None:
+    """Toggle a task's status between todo and done."""
+    from crew.config import load_tasks, save_tasks
+    from crew.models import toggle_status
+
+    tasks = load_tasks()
+    target = next((t for t in tasks if t["id"] == task_id), None)
+    if target is None:
+        click.echo(f"Error: No task with ID '{task_id}'", err=True)
+        raise SystemExit(1)
+    toggled = toggle_status(target)
+    tasks = [toggled if t["id"] == task_id else t for t in tasks]
+    save_tasks(tasks)
+    label = "done" if toggled["status"] == "done" else "todo"
+    click.echo(f"Marked {label}: {toggled['title']} [{task_id}]")
+
+
+@main.command()
+@click.argument("task_id")
 @click.option("--permanent", is_flag=True, help="Permanently delete (irreversible).")
 @click.option(
     "--confirm-title", default=None, help="Title confirmation for permanent delete."

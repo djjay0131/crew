@@ -1341,3 +1341,145 @@ async def test_trash_screen_empty_not_confirmed_does_nothing(
     on_disk = json.loads((tmp_path / "tasks.json").read_text())
     assert len(on_disk) == 1
     assert on_disk[0]["status"] == "trashed"
+
+
+# --- Toggle done ---
+
+
+async def test_toggle_done_todo_to_done(tmp_path, monkeypatch) -> None:
+    """Pressing 'x' on a todo task should mark it done."""
+    _make_test_app_with_task(tmp_path, monkeypatch)
+
+    async with CrewApp().run_test(size=(100, 40)) as pilot:
+        app = pilot.app
+        await _setup_edit(pilot)
+        item = app.query(TaskItem)[0]
+        assert item.task_data["status"] == "todo"
+        app.action_toggle_done()
+        await pilot.pause()
+        assert item.task_data["status"] == "done"
+        await app.workers.wait_for_complete()
+
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["status"] == "done"
+
+
+async def test_toggle_done_done_to_todo(tmp_path, monkeypatch) -> None:
+    """Pressing 'x' on a done task should mark it todo."""
+    task = {
+        "id": "t1",
+        "title": "Done task",
+        "status": "done",
+        "created_at": "2026-03-24T10:00:00",
+    }
+    _make_test_app_with_task(tmp_path, monkeypatch, task=task)
+
+    async with CrewApp().run_test(size=(100, 40)) as pilot:
+        app = pilot.app
+        await _setup_edit(pilot)
+        item = app.query(TaskItem)[0]
+        assert item.task_data["status"] == "done"
+        app.action_toggle_done()
+        await pilot.pause()
+        assert item.task_data["status"] == "todo"
+        await app.workers.wait_for_complete()
+
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["status"] == "todo"
+
+
+async def test_toggle_done_preserves_other_fields(tmp_path, monkeypatch) -> None:
+    """Toggle should only change status, not other fields."""
+    _make_test_app_with_task(tmp_path, monkeypatch)
+
+    async with CrewApp().run_test(size=(100, 40)) as pilot:
+        app = pilot.app
+        await _setup_edit(pilot)
+        app.action_toggle_done()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["title"] == "Test task"
+    assert tasks[0]["priority"] == "high"
+    assert tasks[0]["tags"] == ["bug"]
+
+
+async def test_toggle_done_during_splash_ignored() -> None:
+    """Pressing 'x' during splash should do nothing."""
+    async with CrewApp().run_test(size=(80, 24)) as pilot:
+        pilot.app.action_toggle_done()
+        await pilot.pause()
+
+
+async def test_toggle_done_no_task_selected(tmp_path, monkeypatch) -> None:
+    """Pressing 'x' with no tasks should do nothing."""
+    monkeypatch.setattr("crew.config.get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr("crew.config.get_config_dir", lambda: tmp_path)
+
+    async with CrewApp().run_test(size=(80, 24)) as pilot:
+        app = pilot.app
+        app._reveal_main()
+        await pilot.pause()
+        app.action_toggle_done()
+        await pilot.pause()
+
+
+async def test_toggle_done_via_x_key(tmp_path, monkeypatch) -> None:
+    """The 'x' keybinding should trigger toggle."""
+    _make_test_app_with_task(tmp_path, monkeypatch)
+
+    async with CrewApp().run_test(size=(100, 40)) as pilot:
+        app = pilot.app
+        await _setup_edit(pilot)
+        await pilot.press("x")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["status"] == "done"
+
+
+async def test_toggle_done_round_trip(tmp_path, monkeypatch) -> None:
+    """Toggling twice should return to original status."""
+    _make_test_app_with_task(tmp_path, monkeypatch)
+
+    async with CrewApp().run_test(size=(100, 40)) as pilot:
+        app = pilot.app
+        await _setup_edit(pilot)
+        app.action_toggle_done()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        app.action_toggle_done()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["status"] == "todo"
+
+
+async def test_toggle_done_revert_on_save_failure(
+    tmp_path, monkeypatch
+) -> None:
+    """Toggle should revert UI if save_tasks raises."""
+    _make_test_app_with_task(tmp_path, monkeypatch)
+
+    async with CrewApp().run_test(
+        size=(100, 40), notifications=True
+    ) as pilot:
+        app = pilot.app
+        await _setup_edit(pilot)
+        item = app.query(TaskItem)[0]
+        assert item.task_data["status"] == "todo"
+        # Make save_tasks raise
+        monkeypatch.setattr(
+            "crew.config.save_tasks",
+            lambda _: (_ for _ in ()).throw(OSError("disk full")),
+        )
+        app.action_toggle_done()
+        await pilot.pause()
+        # Optimistic update happened
+        assert item.task_data["status"] == "done"
+        await app.workers.wait_for_complete()
+        # Reverted after failure
+        assert item.task_data["status"] == "todo"

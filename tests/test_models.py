@@ -8,6 +8,7 @@ from crew.models import (
     Task,
     create_task,
     status_glyph,
+    toggle_status,
     update_task,
 )
 
@@ -162,6 +163,68 @@ def test_create_task_sets_created_at_timestamp() -> None:
     task = create_task("Test")
     # Should not raise
     datetime.fromisoformat(task["created_at"])
+
+
+# --- toggle_status ---
+
+
+def test_toggle_status_todo_to_done() -> None:
+    """toggle_status should change 'todo' to 'done'."""
+    task: Task = {"id": "a", "title": "Test", "status": "todo"}
+    toggled = toggle_status(task)
+    assert toggled["status"] == "done"
+
+
+def test_toggle_status_done_to_todo() -> None:
+    """toggle_status should change 'done' to 'todo'."""
+    task: Task = {"id": "a", "title": "Test", "status": "done"}
+    toggled = toggle_status(task)
+    assert toggled["status"] == "todo"
+
+
+def test_toggle_status_missing_status_becomes_done() -> None:
+    """toggle_status on task with no status should set 'done'."""
+    task: Task = {"id": "a", "title": "Test"}
+    toggled = toggle_status(task)
+    assert toggled["status"] == "done"
+
+
+def test_toggle_status_preserves_other_fields() -> None:
+    """toggle_status should not change any field except status."""
+    task: Task = {
+        "id": "abc",
+        "title": "Full task",
+        "status": "todo",
+        "priority": "high",
+        "tags": ["bug"],
+        "notes": "Fix it",
+        "due_date": "2026-04-01",
+        "created_at": "2026-03-24T10:00:00",
+    }
+    toggled = toggle_status(task)
+    assert toggled["status"] == "done"
+    assert toggled["id"] == "abc"
+    assert toggled["title"] == "Full task"
+    assert toggled["priority"] == "high"
+    assert toggled["tags"] == ["bug"]
+    assert toggled["notes"] == "Fix it"
+    assert toggled["due_date"] == "2026-04-01"
+    assert toggled["created_at"] == "2026-03-24T10:00:00"
+
+
+def test_toggle_status_returns_new_dict() -> None:
+    """toggle_status should return a new dict, not mutate the original."""
+    task: Task = {"id": "a", "title": "Test", "status": "todo"}
+    toggled = toggle_status(task)
+    assert task["status"] == "todo"  # original unchanged
+    assert toggled is not task
+
+
+def test_toggle_status_round_trip() -> None:
+    """Toggling twice should return to the original status."""
+    task: Task = {"id": "a", "title": "Test", "status": "todo"}
+    toggled = toggle_status(toggle_status(task))
+    assert toggled["status"] == "todo"
 
 
 # --- update_task ---

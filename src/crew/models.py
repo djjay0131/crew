@@ -57,6 +57,13 @@ def create_task(
     )
 
 
+def toggle_status(task: Task) -> Task:
+    """Return a copy of task with status toggled between todo and done."""
+    updated = dict(task)
+    updated["status"] = "done" if task.get("status") != "done" else "todo"
+    return Task(**updated)
+
+
 def update_task(existing: Task, **changes: Any) -> Task:
     """Return a copy of existing task with specified fields updated.
 

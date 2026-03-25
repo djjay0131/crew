@@ -304,6 +304,70 @@ def test_edit_command_echoes_id(tmp_path, monkeypatch) -> None:
     assert "[abc123]" in result.output
 
 
+# --- crew done ---
+
+
+def test_done_command_toggles_todo_to_done(tmp_path, monkeypatch) -> None:
+    """crew done should toggle a todo task to done."""
+    _seed_task(tmp_path, monkeypatch)
+    runner = CliRunner()
+    result = runner.invoke(main, ["done", "abc123"])
+    assert result.exit_code == 0
+    assert "Marked done: Original" in result.output
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["status"] == "done"
+
+
+def test_done_command_toggles_done_to_todo(tmp_path, monkeypatch) -> None:
+    """crew done should toggle a done task back to todo."""
+    task = {
+        "id": "abc123",
+        "title": "Done task",
+        "status": "done",
+        "created_at": "2026-03-24T10:00:00",
+    }
+    _seed_task(tmp_path, monkeypatch, task=task)
+    runner = CliRunner()
+    result = runner.invoke(main, ["done", "abc123"])
+    assert result.exit_code == 0
+    assert "Marked todo: Done task" in result.output
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["status"] == "todo"
+
+
+def test_done_command_nonexistent_id_fails(tmp_path, monkeypatch) -> None:
+    """crew done with bad ID should fail with exit code 1."""
+    _seed_task(tmp_path, monkeypatch)
+    runner = CliRunner()
+    result = runner.invoke(main, ["done", "nonexistent"])
+    assert result.exit_code != 0
+    assert "No task with ID" in result.output
+
+
+def test_done_command_preserves_other_fields(tmp_path, monkeypatch) -> None:
+    """crew done should only change the status field."""
+    _seed_task(tmp_path, monkeypatch)
+    runner = CliRunner()
+    result = runner.invoke(main, ["done", "abc123"])
+    assert result.exit_code == 0
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["title"] == "Original"
+    assert tasks[0]["priority"] == "high"
+    assert tasks[0]["tags"] == ["bug"]
+
+
+def test_done_command_round_trip(tmp_path, monkeypatch) -> None:
+    """Toggling twice should return to original status."""
+    _seed_task(tmp_path, monkeypatch)
+    runner = CliRunner()
+    runner.invoke(main, ["done", "abc123"])
+    result = runner.invoke(main, ["done", "abc123"])
+    assert result.exit_code == 0
+    assert "Marked todo" in result.output
+    tasks = json.loads((tmp_path / "tasks.json").read_text())
+    assert tasks[0]["status"] == "todo"
+
+
 # --- crew delete ---
 
 
