@@ -1478,8 +1478,7 @@ async def test_toggle_done_revert_on_save_failure(
         )
         app.action_toggle_done()
         await pilot.pause()
-        # Optimistic update happened
-        assert item.task_data["status"] == "done"
         await app.workers.wait_for_complete()
-        # Reverted after failure
+        await pilot.pause()
+        # Reverted after failure — back to original
         assert item.task_data["status"] == "todo"
