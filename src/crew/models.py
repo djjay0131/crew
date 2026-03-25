@@ -15,7 +15,7 @@ class Task(TypedDict, total=False):
     notes: str
     due_date: str | None
     tags: list[str]
-    agent_output: str | None
+    agent_history: list[dict]
     created_at: str
 
 
@@ -52,7 +52,7 @@ def create_task(
         due_date=due_date,
         tags=tags or [],
         notes=notes,
-        agent_output=None,
+        agent_history=[],
         created_at=datetime.now().isoformat(),
     )
 

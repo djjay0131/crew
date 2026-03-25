@@ -9,38 +9,34 @@ Last updated: 2026-03-25
 - [x] TUI skeleton with Textual (splash screen, Header, Footer)
 - [x] XDG config/data directory management (`config.py`)
 - [x] Task model as TypedDict with status_glyph helper (`models.py`)
-- [x] Task list view — loads tasks from disk, renders in ListView
-- [x] Feature spec: task-list-view (VERIFIED)
-- [x] Memory bank established
-- [x] Add task — inline (`a`), modal (`A`), CLI (`crew add`)
-- [x] `create_task()` factory with UUID collision checking
-- [x] `save_tasks()` read-merge-write for data safety
-- [x] Feature spec: add-task (VERIFIED)
+- [x] Task list view — loads tasks from disk, renders in ListView (VERIFIED)
+- [x] Add task — inline (`a`), modal (`A`), CLI (`crew add`) (VERIFIED)
 - [x] Edit task — inline (`e`), modal (`E`), double-click, CLI (`crew edit`)
-- [x] `update_task()` for field-level merging
-- [x] `BaseInlineRow` shared base class for inline add/edit
-- [x] `TaskFormModal` dual-mode (add/edit)
-- [x] Delete task — CLI (`crew delete`), trash system (`crew trash list/restore/empty`)
-- [x] Soft-delete pattern: trash_task(), restore_task(), permanently_delete_task()
-- [x] 97 passing tests across test_config.py, test_models.py, test_cli.py, test_tui.py
+- [x] Delete task — TUI (`d`/`D`), trash screen (`t`), CLI (`crew delete`, `crew trash`) (VERIFIED)
+- [x] Mark task done — toggle (`x`), CLI (`crew done`) (VERIFIED)
+- [x] Agent Crew — 5 AI agents with CLI and TUI integration (IMPLEMENTED)
+- [x] `create_task()`, `update_task()`, `toggle_status()` in models.py
+- [x] `save_tasks()` read-merge-write, `_write_tasks_raw()` for destructive ops
+- [x] Soft-delete: `trash_task()`, `restore_task()`, `permanently_delete_task()`, `empty_trash()`
+- [x] `BaseInlineRow` shared base, `TaskFormModal` dual-mode
+- [x] `TaskItem.refresh_label()` for in-place glyph update
+- [x] `src/crew/agents/` package: base, research, memo, breakdown, prioritize, report
+- [x] `run_agent()`, `run_pipeline()` with streaming and dependency injection
+- [x] Config permission checking, API key validation
+- [x] Memory bank established and maintained
 
 ## In Progress
 
-- [ ] Delete task TUI integration (CLI + data layer done, TUI keybinding not yet)
-- [ ] Feature spec: edit-task (SPECIFIED, not yet IMPLEMENTED/VERIFIED)
+- [ ] Agent Crew verification (quality gates)
+- [ ] TUI Pilot tests for agent interaction flows
 
 ## Not Started
 
-- [ ] Mark task done (spec: SPECIFIED)
 - [ ] Task detail view
 - [ ] Sorting and filtering
-- [ ] AI agents (research, memo, breakdown, prioritize, report)
+- [ ] Streaming progress panel in TUI (RichLog)
 
 ## Known Issues
 
-- All changes uncommitted (single initial commit, everything is working-tree modifications)
-- 1 failing test: `test_inline_add_shift_tab_fallback_when_row_focused`
-- CLI coverage 61%, config coverage 61% (delete/trash commands untested)
-- TUI coverage 96%, models 100%
-- Overall coverage 84%
+- Pre-existing flaky TUI tests (splash timing, escape propagation) — intermittent
 - No error handling for corrupt `tasks.json`

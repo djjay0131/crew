@@ -242,3 +242,181 @@ def empty(confirm: bool) -> None:
 
     count = empty_trash()
     click.echo(f"Emptied trash: {count} task(s) permanently deleted.")
+
+
+VALID_AGENTS = ["research", "memo", "breakdown", "prioritize", "report"]
+
+
+@main.command("agent")
+@click.argument("agent_names")
+@click.argument("task_id", required=False, default=None)
+@click.option(
+    "--yes", "-y", is_flag=True, help="Auto-confirm mutations (breakdown/prioritize)."
+)
+def agent_cmd(agent_names: str, task_id: str | None, yes: bool) -> None:
+    """Run an AI agent on a task or task list.
+
+    AGENT_NAMES is a single agent or comma-separated pipeline.
+    TASK_ID is required for task-scoped agents.
+
+    \b
+    Examples:
+      crew agent research abc123
+      crew agent prioritize
+      crew agent research,breakdown abc123
+    """
+    from datetime import datetime
+
+    from crew.agents import AGENTS, run_agent, run_pipeline
+    from crew.agents.base import check_config_permissions, get_api_key
+    from crew.config import load_tasks, save_tasks
+
+    # Parse agent names
+    names = [n.strip() for n in agent_names.split(",") if n.strip()]
+    for name in names:
+        if name not in AGENTS:
+            click.echo(
+                f"Error: Unknown agent '{name}'. "
+                f"Choose from: {', '.join(VALID_AGENTS)}",
+                err=True,
+            )
+            raise SystemExit(1)
+
+    # Check permissions
+    warning = check_config_permissions()
+    if warning:
+        click.echo(f"Warning: {warning}", err=True)
+
+    # Validate API key early
+    try:
+        get_api_key()
+    except ValueError as e:
+        click.echo(f"Error: {e}", err=True)
+        raise SystemExit(1)
+
+    # Load tasks
+    all_tasks = load_tasks()
+
+    # Validate task_id for task-scoped agents
+    task = None
+    has_task_scoped = any(AGENTS[n]["scope"] == "task" for n in names)
+    if has_task_scoped:
+        if task_id is None:
+            click.echo(
+                "Error: Task ID required for task-scoped agents "
+                f"({', '.join(n for n in names if AGENTS[n]['scope'] == 'task')})",
+                err=True,
+            )
+            raise SystemExit(1)
+        task = next((t for t in all_tasks if t["id"] == task_id), None)
+        if task is None:
+            click.echo(f"Error: No task with ID '{task_id}'", err=True)
+            raise SystemExit(1)
+
+    # Validate non-empty task list for list-scoped agents
+    has_list_scoped = any(AGENTS[n]["scope"] == "list" for n in names)
+    if has_list_scoped and not all_tasks:
+        click.echo("Error: No tasks to process.", err=True)
+        raise SystemExit(1)
+
+    # Run pipeline or single agent
+    if len(names) == 1:
+        name = names[0]
+        click.echo(f"Running {name} agent...")
+        try:
+            result = run_agent(
+                name,
+                task=task,
+                tasks=all_tasks,
+            )
+        except Exception as e:
+            click.echo(f"Error: {e}", err=True)
+            raise SystemExit(1)
+
+        click.echo(result)
+
+        # Store in agent_history for task-scoped
+        if task is not None:
+            task.setdefault("agent_history", []).append(
+                {
+                    "agent": name,
+                    "output": result,
+                    "timestamp": datetime.now().isoformat(),
+                }
+            )
+            updated_tasks = [
+                task if t["id"] == task_id else t for t in all_tasks
+            ]
+            save_tasks(updated_tasks)
+
+        # Handle mutations
+        _handle_mutation(name, result, task, all_tasks, yes)
+    else:
+        click.echo(f"Running pipeline: {' → '.join(names)}...")
+        try:
+            results = run_pipeline(
+                names, task=task, tasks=all_tasks
+            )
+        except Exception as e:
+            click.echo(f"Error: {e}", err=True)
+            raise SystemExit(1)
+
+        for name, result in zip(names, results):
+            click.echo(f"\n--- {name} ---")
+            click.echo(result)
+
+        # Store final agent_history for task-scoped
+        if task is not None:
+            save_tasks(
+                [task if t["id"] == task_id else t for t in all_tasks]
+            )
+
+        # Handle mutation for last agent in pipeline
+        last_name = names[-1]
+        last_result = results[-1]
+        _handle_mutation(last_name, last_result, task, all_tasks, yes)
+
+
+def _handle_mutation(
+    agent_name: str,
+    result: str,
+    task: dict | None,
+    all_tasks: list[dict],
+    auto_confirm: bool,
+) -> None:
+    """Handle post-agent mutations (breakdown subtasks, prioritize changes)."""
+    from crew.agents.breakdown import apply_breakdown
+    from crew.agents.prioritize import apply_prioritize
+    from crew.config import save_tasks
+
+    if agent_name == "breakdown" and task is not None:
+        existing_ids = {t["id"] for t in all_tasks}
+        subtasks = apply_breakdown(result, task, existing_ids)
+        if not subtasks:
+            click.echo("No subtasks detected in output.")
+            return
+        click.echo(f"\nProposed {len(subtasks)} subtasks:")
+        for st in subtasks:
+            click.echo(f"  - {st['title']}")
+        if auto_confirm or click.confirm("Create these subtasks?"):
+            all_tasks.extend(subtasks)
+            save_tasks(all_tasks)
+            click.echo(f"Created {len(subtasks)} subtasks.")
+        else:
+            click.echo("No subtasks created.")
+
+    elif agent_name == "prioritize":
+        updated = apply_prioritize(result, all_tasks)
+        if not updated:
+            click.echo("No priority assignments detected in output.")
+            return
+        click.echo(f"\nProposed {len(updated)} priority changes:")
+        for u in updated:
+            click.echo(f"  {u['id']}: {u.get('priority', '?')}")
+        if auto_confirm or click.confirm("Apply these priorities?"):
+            updated_map = {u["id"]: u for u in updated}
+            final = [updated_map.get(t["id"], t) for t in all_tasks]
+            save_tasks(final)
+            click.echo(f"Applied {len(updated)} priority changes.")
+        else:
+            click.echo("No priority changes applied.")

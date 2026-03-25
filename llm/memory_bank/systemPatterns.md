@@ -2,7 +2,7 @@
 
 ## Architecture
 
-Dual-interface local app: CLI (Click) and TUI (Textual) sharing a common data layer.
+Dual-interface local app: CLI (Click) and TUI (Textual) sharing a common data layer, with AI agents via Anthropic API.
 
 ```
 ┌──────────────┐    ┌──────────────┐
@@ -15,61 +15,63 @@ Dual-interface local app: CLI (Click) and TUI (Textual) sharing a common data la
        ┌───────▼───────┐
        │  Data Layer    │
        │  config.py     │ ← load/save/trash/restore/delete tasks
-       │  models.py     │ ← Task TypedDict, create_task(), update_task()
+       │  models.py     │ ← Task TypedDict, create/update/toggle
        └───────┬───────┘
                │
-       ┌───────▼───────┐
-       │  Storage       │
-       │  ~/.local/     │ ← XDG data dir: tasks.json
-       │  share/crew/   │
-       └───────────────┘
+       ┌───────▼───────┐    ┌──────────────┐
+       │  Storage       │    │  AI Agents    │
+       │  ~/.local/     │    │  agents/      │
+       │  share/crew/   │    │  Anthropic API│
+       └───────────────┘    └──────────────┘
 ```
 
 ## Key Patterns
 
 ### TypedDict for data models (`src/crew/models.py`)
-Tasks are `TypedDict` with `total=False`. Fields: id, title, status, priority, notes, due_date, tags, agent_output, created_at. `create_task()` generates UUID + timestamp. `update_task()` returns a copy with changed fields merged (preserves unmodified fields).
+Tasks are `TypedDict` with `total=False`. Fields: id, title, status, priority, notes, due_date, tags, agent_history, created_at. `create_task()` generates UUID + timestamp. `update_task()` returns a copy with changed fields. `toggle_status()` flips between todo/done.
 
 ### Soft-delete with trash (`src/crew/config.py`)
-Delete operations use soft-delete: `trash_task()` sets `status="trashed"`, saves `previous_status` and `trashed_at`. `restore_task()` reverses this. `permanently_delete_task()` removes from JSON. `load_tasks(include_trashed=False)` filters trashed by default.
+`trash_task()` sets `status="trashed"`, saves `previous_status` and `trashed_at`. `restore_task()` reverses. `permanently_delete_task()` removes from JSON. `load_tasks(include_trashed=False)` filters trashed by default. `_write_tasks_raw()` for destructive ops (no merge).
+
+### Optimistic UI with revert (`src/crew/tui.py`)
+Toggle done uses optimistic update: change UI immediately, persist async via `@work`. On failure, revert `task_data` and call `refresh_label()`. Pattern: update → render → persist → revert on error.
 
 ### Async workers for I/O (`src/crew/tui.py`)
-Textual `@work` decorator for disk I/O: `_load_tasks()`, `_persist_new_task()`, `_persist_edited_task()`, `_dismiss_splash()`.
+Textual `@work` decorator for disk I/O and agent calls. `await item.remove()` required in async context for DOM updates before queries.
 
 ### Dual-mode task form (`src/crew/tui.py`)
-`TaskFormModal(task=None)` serves both add and edit. `is_edit_mode` property switches label/button text. Add mode calls `create_task()`, edit mode calls `update_task()`.
+`TaskFormModal(task=None)` serves both add and edit. `is_edit_mode` property switches labels.
 
 ### Inline row pattern (`src/crew/tui.py`)
-`BaseInlineRow` provides shared Tab-trapping, Esc handling, and submit hooks. `InlineAddRow` and `InlineEditRow` inherit it. Inline rows are inserted/swapped in ListView via `_rebuild_list_with_edit()` / `_rebuild_list_restore()`.
+`BaseInlineRow` provides shared Tab-trapping, Esc handling, submit hooks. `InlineAddRow` and `InlineEditRow` inherit it.
 
-### Double-click detection (`src/crew/tui.py`)
-`TaskItem` tracks `_last_click` timestamp. Two clicks within `DOUBLE_CLICK_MS` (500ms) post `DoubleClicked` message, opening modal edit.
+### Agent registry (`src/crew/agents/__init__.py`)
+Each agent module exports an `AGENT` dict with name, scope, system_prompt, user_prompt_fn. `AGENTS` registry collects all. `run_agent()` and `run_pipeline()` dispatch by name.
 
 ### CSS-driven layout (`src/crew/tui.py`)
-TUI layout via Textual CSS in `CrewApp.CSS`. Visibility toggling (`display: none`/`display: block`) for splash-to-main transition and empty-state.
+TUI layout via Textual CSS. Visibility toggling for splash-to-main transition and empty-state.
 
 ### XDG-compliant paths (`src/crew/config.py`)
-All data under XDG directories via `xdg-base-dirs`. `save_tasks()` uses read-merge-write. `_write_tasks_raw()` for delete/trash ops (no merge needed).
+All data under XDG directories. `save_tasks()` uses read-merge-write.
 
 ### CLI group with subcommands (`src/crew/cli.py`)
-Click `@click.group()` with subcommands: `tui`, `version`, `add`, `edit`, `delete`. Nested group `trash` with `list`, `restore`, `empty`. Deferred imports avoid loading Textual for CLI commands.
+Click `@click.group()`: `tui`, `version`, `add`, `edit`, `done`, `delete`. Nested groups: `trash` (list/restore/empty). `agent` command with pipeline support. Deferred imports.
 
 ## Data Flow
 
-### Task creation (TUI)
-1. `a` key → `InlineAddRow` appended to ListView → Enter submits → `InlineAddRow.TaskAdded` message
-2. `A` key → `TaskFormModal()` pushed → submit → callback `_on_add_modal_result()`
-3. Both paths → `_persist_new_task()` → `load_tasks()` + append + `save_tasks()`
+### Task toggle (TUI)
+1. `x` key → `action_toggle_done()` → `toggle_status()` → update `task_data` + `refresh_label()`
+2. `@work _persist_toggle()` → `load_tasks()` + replace + `save_tasks()`
+3. On error: revert `task_data` + `refresh_label()` + notify
 
-### Task editing (TUI)
-1. `e` key → `_rebuild_list_with_edit()` swaps TaskItem for InlineEditRow → Enter submits
-2. `E` key or double-click → `TaskFormModal(task=...)` pushed → submit → `_on_edit_modal_result()`
-3. Both paths → `_persist_edited_task()` → `load_tasks()` + replace + `save_tasks()`
+### Task deletion (TUI)
+1. `d` key → `DeleteTaskModal` → "trash" or "permanent"
+2. `@work _do_trash()` or `_do_permanent_delete()` → config function → `await item.remove()`
 
-### Data storage
-- Tasks stored as JSON array in `~/.local/share/crew/tasks.json`
-- `load_tasks(include_trashed=False)` filters trashed tasks by default
-- `save_tasks()` uses read-merge-write; `_write_tasks_raw()` for destructive ops
+### Agent execution (CLI)
+1. `crew agent <name> [task_id]` → validate → `run_agent()` or `run_pipeline()`
+2. Store result in `agent_history` → `save_tasks()`
+3. Handle mutations (breakdown subtasks, prioritize changes)
 
 ## Naming Conventions
 
@@ -77,3 +79,4 @@ Click `@click.group()` with subcommands: `tui`, `version`, `add`, `edit`, `delet
 - Private methods prefixed with `_`
 - CSS IDs use kebab-case (`#task-list`, `#splash-container`, `#empty-state`)
 - Test files mirror source: `test_config.py`, `test_models.py`, `test_cli.py`, `test_tui.py`
+- Agent test files by concern: `test_agents_base.py`, `test_agents_mutations.py`, `test_agents_orchestration.py`, `test_cli_agent.py`

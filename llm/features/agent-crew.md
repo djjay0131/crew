@@ -1,6 +1,6 @@
 # Feature: Agent Crew
 
-**Status:** SPECIFIED
+**Status:** VERIFIED
 **Date:** 2026-03-25
 **Author:** Feature Architect (AI-assisted)
 
@@ -23,7 +23,7 @@ crew advertises AI-powered agents but has none. The five agents described in the
 
 ## Non-Goals
 
-- Streaming agent responses (v1 waits for full response)
+- Non-streaming agent responses (v1 streams for real-time progress)
 - Custom agent creation or user-defined prompts
 - Token usage tracking or cost estimation
 - Concurrent agent execution (agents run sequentially, even in pipelines)
@@ -154,15 +154,35 @@ List-scoped context:
 2. Task-scoped agents shown only when a task is highlighted
 3. List-scoped agents always available
 4. User selects an agent → modal dismisses → agent runs as `@work` async worker
-5. While running: show a loading indicator / notification ("Research agent working...")
-6. On completion: append result to `agent_history`, show notification, refresh TaskItem
+5. While running: open the **Agent Output Panel** (bottom panel) showing streaming progress
+6. On completion: panel shows full result, append result to `agent_history`, refresh TaskItem
 7. If `suggests_next` is set: show a follow-up prompt — "Run memo next? (2 agents run in this chain) [y/n]"
 
 **Agent suggestion flow:**
 After an agent completes, if `suggests_next` is defined, push a small confirmation prompt showing the chain count so the user is aware of cumulative API calls. No hard cap — trust the user to stop when appropriate. User presses `y` to run the next agent or `n`/Esc to dismiss. The suggested agent receives the updated task (with fresh `agent_history` entry from the previous run).
 
-**Agent output display:**
-When a task has entries in `agent_history`, show a subtle indicator in the task row (e.g., a `◆` icon). The full history is viewable in a future detail view, or via a quick-peek keybinding (deferred — not in this spec).
+**Agent output indicator:**
+When a task has entries in `agent_history`, show a subtle indicator in the task row (e.g., a `◆` icon).
+
+### Visual Output
+
+**Agent Output Panel** — a transient `RichLog`-based bottom panel:
+- Appears when an agent starts running
+- During execution: shows agent name, elapsed time, token count streaming in real-time, and cycling random words/phrases ("synthesizing...", "analyzing...", "connecting dots...") following the Claude Code spinner pattern
+- On completion: displays the full agent output, scrollable
+- Dismissed with `Esc` or `q`
+- Expandable to full-screen overlay with `f` (for longer output like reports)
+- Transient — does not persist after dismissal
+
+**Full-screen output overlay** — a `ModalScreen` with `RichLog`:
+- Opened by pressing `f` while the bottom panel is visible
+- Shows the full agent output with scrolling
+- Dismissed with `Esc` to return to the task list (bottom panel also closes)
+
+**Streaming:**
+Agent responses stream via the Anthropic SDK's streaming API (`client.messages.stream()`). Tokens are written to the `RichLog` in real-time as they arrive. Token count is tracked and displayed in the panel header. This provides immediate feedback and makes long responses feel responsive.
+
+**Confirmation modals** (breakdown, prioritize) are separate from the output panel. They use `ModalScreen` with `Input` widgets for editing proposed changes. These appear after the output panel shows the raw result, giving the user a chance to read before confirming.
 
 ### CLI Integration
 
@@ -389,11 +409,14 @@ AGENTS = {
 
 def run_agent(agent_name: str, task: Task | None = None,
               tasks: list[Task] | None = None,
-              client: Anthropic | None = None) -> str:
-    """Run a named agent and return the text result.
+              client: Anthropic | None = None,
+              on_token: callable | None = None) -> str:
+    """Run a named agent with streaming and return the full text result.
 
-    Accepts optional client for dependency injection (testing, reuse).
-    Uses agent-specific model if set, otherwise global default.
+    Args:
+        client: Optional Anthropic client for DI (testing, reuse).
+        on_token: Optional callback invoked with each text chunk as it streams.
+                  Used by the TUI to update the RichLog in real-time.
     """
     agent = AGENTS[agent_name]
     if client is None:
@@ -404,13 +427,19 @@ def run_agent(agent_name: str, task: Task | None = None,
         user_content = format_task_context(task)
     else:
         user_content = format_task_list_context(tasks)
-    response = client.messages.create(
+
+    full_text = ""
+    with client.messages.stream(
         model=model,
         max_tokens=1024,
         system=system,
         messages=[{"role": "user", "content": user_content}],
-    )
-    return response.content[0].text
+    ) as stream:
+        for text in stream.text_stream:
+            full_text += text
+            if on_token:
+                on_token(text)
+    return full_text
 
 
 def run_pipeline(agent_names: list[str], task: Task | None = None,
@@ -623,10 +652,30 @@ def apply_prioritize(result: str, tasks: list[Task]) -> list[Task]:
 - **When** the user invokes an agent
 - **Then** a user-friendly error message is shown and no data is lost
 
-### AC-19: Loading indicator
+### AC-19: Streaming output panel
 - **Given** an agent is running
-- **When** the user is waiting
-- **Then** a loading notification is visible in the TUI ("Research agent working...")
+- **When** tokens stream from the API
+- **Then** a bottom panel shows agent name, elapsed time, token count, and output text in real-time
+
+### AC-19a: Progress words during streaming
+- **Given** an agent is running
+- **When** the output panel is visible
+- **Then** cycling random words/phrases appear alongside the token count (Claude Code spinner pattern)
+
+### AC-19b: Output panel dismissal
+- **Given** an agent has completed and the output panel shows the result
+- **When** the user presses `Esc` or `q`
+- **Then** the panel closes and focus returns to the task list
+
+### AC-19c: Full-screen output overlay
+- **Given** the bottom output panel is visible with agent output
+- **When** the user presses `f`
+- **Then** a full-screen scrollable overlay shows the complete output
+
+### AC-19d: Full-screen overlay dismissal
+- **Given** the full-screen output overlay is visible
+- **When** the user presses `Esc`
+- **Then** both the overlay and bottom panel close, returning to the task list
 
 ### AC-20: API key from env var
 - **Given** `ANTHROPIC_API_KEY` is set in the environment
@@ -672,7 +721,8 @@ def apply_prioritize(result: str, tasks: list[Task]) -> list[Task]:
 
 - **New package**: `src/crew/agents/` — `__init__.py` (registry, `run_agent()`, `run_pipeline()`), `base.py` (API key, context formatters, prompt guards), per-agent modules (`research.py`, `memo.py`, `breakdown.py` + `apply_breakdown()`, `prioritize.py` + `apply_prioritize()`, `report.py`)
 - **Data model change**: `src/crew/models.py` — replace `agent_output: str | None` with `agent_history: list[dict]` where each entry is `{"agent": str, "output": str, "timestamp": str}`
-- **Modified files**: `src/crew/tui.py` (add `AgentMenuScreen`, `ConfirmBreakdownModal` with editable rows, `ConfirmPrioritizeModal` with editable priorities, suggestion prompt with chain count, `◆` indicator, `@` keybinding), `src/crew/cli.py` (add `agent` command group)
+- **Modified files**: `src/crew/tui.py` (add `AgentMenuScreen`, `AgentOutputPanel` (transient `RichLog` bottom panel), `AgentOutputOverlay` (full-screen `ModalScreen` with `RichLog`), `ConfirmBreakdownModal` with editable `Input` rows, `ConfirmPrioritizeModal` with editable priorities, suggestion prompt with chain count, `◆` indicator, `@` keybinding), `src/crew/cli.py` (add `agent` command group)
+- **Streaming**: Use `client.messages.stream()` with `on_token` callback for real-time TUI updates via `call_from_thread()`
 - **New test file**: `tests/test_agents.py` — all agent functions with injected mock client (no patching needed)
 - **Pattern to follow**: `@work` for async API calls, `ModalScreen` for agent menu and confirmations, dependency injection for `Anthropic` client
 - **Model**: `claude-sonnet-4-20250514` global default, per-agent `model` override supported

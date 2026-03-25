@@ -4,41 +4,36 @@ Last updated: 2026-03-25
 
 ## Current Focus
 
-Task Delete feature verified — all four quality gates pass.
+All core features implemented and verified. Agent Crew feature implemented.
 
 ## Recent Changes
 
-- Implemented two-path deletion: trash (soft) and permanent delete (hard)
-- Trash uses `status: "trashed"` with `previous_status` for lossless restore
-- Added `DeleteTaskModal` with title-match confirmation for permanent delete
-- Added `TrashScreen` with restore and empty-all functionality
-- Added `EmptyTrashModal` requiring "EMPTY" typed to confirm
-- Updated `load_tasks()` with `include_trashed` parameter (filters trashed by default)
-- Added `_write_tasks_raw()` for delete operations (bypasses read-merge-write)
-- CLI: `crew delete`, `crew trash list/restore/empty` commands
-- TUI keybindings: `d`/`delete` (trash), `D` (permanent), `t` (trash screen)
-- 152 tests, 100% coverage on cli.py/config.py/models.py, ruff clean
+- All CRUD features complete: add, edit, delete (with trash), mark done
+- Agent Crew: 5 AI agents (research, memo, breakdown, prioritize, report)
+- `src/crew/agents/` package with per-agent modules, registry, pipeline support
+- CLI: `crew agent` command with single/pipeline/list-scoped modes
+- TUI: `AgentMenuScreen`, `AgentOutputOverlay`, mutation confirmation modals
+- `agent_history` replaces `agent_output` on Task TypedDict
+- `toggle_status()` + `refresh_label()` for mark-done feature
+- `@` keybinding for agent menu, `x` for toggle done
+- 242 tests collected, ruff clean
 
 ## Decisions Made
 
-- `TaskItem.task` renamed to `TaskItem.task_data` — Textual reserves `task` property
-- Modal binding: `"A"` (uppercase char) — matches Textual's `_character_to_key` output
-- InlineAddRow/InlineEditRow share `BaseInlineRow` with Tab trapping
-- TaskFormModal serves both add and edit via `is_edit_mode` property
-- `status: "trashed"` in tasks.json instead of separate trash.json (simpler)
-- `previous_status` field preserves original status for restore
-- `d`/`D` keybinding pattern mirrors `a`/`A` from Add Task
-- No file locking — single-user, read-fresh-before-write sufficient
-- Title confirmation for single permanent delete, "EMPTY" for bulk empty
-- `TrashScreen` as separate Screen (not inline toggle)
-- `await item.remove()` needed in async workers to ensure DOM updated before query
+- `agent_output` → `agent_history` data model change (list of {agent, output, timestamp})
+- Package structure `src/crew/agents/` with per-agent modules
+- Dependency injection via `client` parameter on `run_agent()`/`run_pipeline()`
+- `x` key for toggle done (mnemonic, not adjacent to destructive keys)
+- Optimistic UI update with async persist + revert on failure for toggle
+- `status: "trashed"` for soft-delete (no separate trash.json)
 
 ## Open Decisions
 
-- Agent architecture — deferred
+- Full streaming output panel in TUI (currently notifications + overlay)
 - Distribution: `uv run` only
 
 ## Next Steps
 
-1. Specify next feature (mark-task-done or other)
-2. Continue course curriculum
+1. Run `/constellize:feature:verify` on agent-crew feature
+2. Add TUI Pilot tests for agent interaction flows
+3. Consider streaming progress panel (RichLog bottom panel)

@@ -48,12 +48,12 @@ def test_task_accepts_full_fields() -> None:
         "notes": "Focus on breaking changes",
         "due_date": "2026-03-30",
         "tags": ["docs", "release"],
-        "agent_output": None,
+        "agent_history": [],
         "created_at": "2026-03-23T10:00:00",
     }
     assert task["priority"] == "high"
     assert task["tags"] == ["docs", "release"]
-    assert task["agent_output"] is None
+    assert task["agent_history"] == []
 
 
 def test_task_get_missing_priority_returns_none() -> None:
@@ -99,7 +99,7 @@ def test_create_task_returns_task_with_defaults() -> None:
     assert task["due_date"] is None
     assert task["tags"] == []
     assert task["notes"] == ""
-    assert task["agent_output"] is None
+    assert task["agent_history"] == []
     assert len(task["id"]) == 8
     assert task["created_at"]  # non-empty ISO string
 

@@ -1,5 +1,6 @@
 """Textual TUI for crew — interactive task management."""
 
+import random
 import time
 
 from textual import on, work
@@ -16,6 +17,7 @@ from textual.widgets import (
     Label,
     ListItem,
     ListView,
+    RichLog,
     Select,
     Static,
 )
@@ -29,6 +31,19 @@ from crew.models import (
     toggle_status,
     update_task,
 )
+
+SPINNER_WORDS = [
+    "synthesizing",
+    "analyzing",
+    "connecting dots",
+    "researching",
+    "thinking",
+    "processing",
+    "compiling",
+    "evaluating",
+    "reasoning",
+    "exploring",
+]
 
 SPLASH = """
 [bold #e8a838]     ██████╗ ██████╗  ███████╗ ██╗    ██╗[/]
@@ -75,8 +90,8 @@ class TaskItem(ListItem):
         self.task_data = task
         self._last_click: float = 0.0
 
-    def compose(self) -> ComposeResult:
-        """Render the task row with glyph, title, and optional priority badge."""
+    def _render_label_text(self) -> str:
+        """Build the label text for this task row."""
         glyph = status_glyph(self.task_data)
         glyph_color = (
             "#888888" if self.task_data.get("status") == "done" else "#e8a838"
@@ -86,22 +101,18 @@ class TaskItem(ListItem):
             color = self.PRIORITY_COLORS.get(p, "dim")
             badge = f" [{color}][{p}][/]"
         title = self.task_data.get("title", "")
-        yield Label(f"  [{glyph_color}]{glyph}[/]  {title}{badge}")
+        agent_indicator = ""
+        if self.task_data.get("agent_history"):
+            agent_indicator = " [#5f87ff]◆[/]"
+        return f"  [{glyph_color}]{glyph}[/]  {title}{badge}{agent_indicator}"
+
+    def compose(self) -> ComposeResult:
+        """Render the task row with glyph, title, and optional priority badge."""
+        yield Label(self._render_label_text())
 
     def refresh_label(self) -> None:
         """Re-render the label from current task_data."""
-        glyph = status_glyph(self.task_data)
-        glyph_color = (
-            "#888888" if self.task_data.get("status") == "done" else "#e8a838"
-        )
-        badge = ""
-        if p := self.task_data.get("priority"):
-            color = self.PRIORITY_COLORS.get(p, "dim")
-            badge = f" [{color}][{p}][/]"
-        title = self.task_data.get("title", "")
-        self.query_one(Label).update(
-            f"  [{glyph_color}]{glyph}[/]  {title}{badge}"
-        )
+        self.query_one(Label).update(self._render_label_text())
 
     @on(Click)
     def on_click(self) -> None:
@@ -720,6 +731,368 @@ class TrashScreen(Screen):
         self.app.pop_screen()
 
 
+# --- Agent screens ---
+
+
+class AgentMenuScreen(ModalScreen[str | None]):
+    """Modal menu for selecting an AI agent to run."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    DEFAULT_CSS = """
+    AgentMenuScreen {
+        align: center middle;
+    }
+    #agent-menu-dialog {
+        width: 50;
+        max-width: 80%;
+        height: auto;
+        padding: 1 2;
+        border: thick $accent;
+        background: $surface;
+    }
+    #agent-menu-dialog Label {
+        width: 100%;
+        text-align: center;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+    #agent-menu-dialog Button {
+        width: 100%;
+        margin-bottom: 0;
+    }
+    """
+
+    def __init__(self, has_selected_task: bool = False) -> None:
+        super().__init__()
+        self.has_selected_task = has_selected_task
+
+    def compose(self) -> ComposeResult:
+        from crew.agents import AGENTS
+
+        with Vertical(id="agent-menu-dialog"):
+            yield Label("🤖 Agent Crew")
+            for name, agent in AGENTS.items():
+                disabled = (
+                    agent["scope"] == "task" and not self.has_selected_task
+                )
+                variant = "default" if disabled else "primary"
+                btn = Button(
+                    f"{name}: {agent['description']}",
+                    id=f"agent-{name}",
+                    variant=variant,
+                    disabled=disabled,
+                )
+                yield btn
+            yield Button("Cancel", variant="default", id="agent-cancel")
+
+    @on(Button.Pressed)
+    def on_button(self, event: Button.Pressed) -> None:
+        btn_id = event.button.id or ""
+        if btn_id.startswith("agent-") and btn_id != "agent-cancel":
+            agent_name = btn_id.removeprefix("agent-")
+            self.dismiss(agent_name)
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class AgentOutputOverlay(ModalScreen[None]):
+    """Full-screen overlay to view agent output."""
+
+    BINDINGS = [("escape", "dismiss_overlay", "Close")]
+
+    DEFAULT_CSS = """
+    AgentOutputOverlay {
+        align: center middle;
+    }
+    #overlay-container {
+        width: 90%;
+        height: 90%;
+        border: thick $accent;
+        background: $surface;
+        padding: 1;
+    }
+    #overlay-container Label {
+        width: 100%;
+        text-align: center;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+    #overlay-log {
+        width: 100%;
+        height: 1fr;
+    }
+    """
+
+    def __init__(self, title: str, content: str) -> None:
+        super().__init__()
+        self._title = title
+        self._content = content
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="overlay-container"):
+            yield Label(self._title)
+            yield RichLog(id="overlay-log", wrap=True)
+
+    def on_mount(self) -> None:
+        log = self.query_one("#overlay-log", RichLog)
+        log.write(self._content)
+
+    def action_dismiss_overlay(self) -> None:
+        self.dismiss(None)
+
+
+class ConfirmBreakdownModal(ModalScreen[list[str] | None]):
+    """Editable confirmation for breakdown subtasks."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    DEFAULT_CSS = """
+    ConfirmBreakdownModal {
+        align: center middle;
+    }
+    #breakdown-dialog {
+        width: 70;
+        max-width: 90%;
+        height: auto;
+        max-height: 80%;
+        padding: 1 2;
+        border: thick $accent;
+        background: $surface;
+    }
+    #breakdown-dialog Label {
+        width: 100%;
+        text-align: center;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+    #breakdown-dialog Input {
+        margin-bottom: 0;
+    }
+    #breakdown-dialog Horizontal {
+        height: auto;
+        align: center middle;
+    }
+    #breakdown-dialog Button {
+        margin: 0 1;
+    }
+    .subtask-row {
+        height: auto;
+        width: 100%;
+    }
+    .subtask-row Input {
+        width: 1fr;
+    }
+    .subtask-row Button {
+        width: 4;
+        min-width: 4;
+    }
+    """
+
+    def __init__(self, subtask_titles: list[str]) -> None:
+        super().__init__()
+        self._titles = subtask_titles
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="breakdown-dialog"):
+            yield Label(f"Create {len(self._titles)} subtasks?")
+            for i, title in enumerate(self._titles):
+                with Horizontal(classes="subtask-row"):
+                    yield Input(
+                        value=title,
+                        id=f"subtask-{i}",
+                        classes="subtask-input",
+                    )
+                    yield Button(
+                        "✕",
+                        variant="error",
+                        id=f"delete-{i}",
+                        classes="subtask-delete",
+                    )
+            with Horizontal():
+                yield Button("Create", variant="primary", id="btn-create")
+                yield Button("Cancel", variant="default", id="btn-cancel")
+
+    @on(Button.Pressed)
+    def on_button(self, event: Button.Pressed) -> None:
+        btn_id = event.button.id or ""
+        if btn_id == "btn-create":
+            titles = []
+            for inp in self.query(".subtask-input"):
+                if isinstance(inp, Input):
+                    val = inp.value.strip()
+                    if val:
+                        titles.append(val)
+            self.dismiss(titles)
+        elif btn_id == "btn-cancel":
+            self.dismiss(None)
+        elif btn_id.startswith("delete-"):
+            # Remove the row
+            idx = btn_id.removeprefix("delete-")
+            for row in self.query(".subtask-row"):
+                inp = row.query_one(f"#subtask-{idx}", Input)
+                if inp:
+                    row.remove()
+                    break
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ConfirmPrioritizeModal(ModalScreen[dict[str, str] | None]):
+    """Editable confirmation for priority changes."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    DEFAULT_CSS = """
+    ConfirmPrioritizeModal {
+        align: center middle;
+    }
+    #prioritize-dialog {
+        width: 70;
+        max-width: 90%;
+        height: auto;
+        max-height: 80%;
+        padding: 1 2;
+        border: thick $accent;
+        background: $surface;
+    }
+    #prioritize-dialog Label {
+        width: 100%;
+        text-align: center;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+    #prioritize-dialog Horizontal {
+        height: auto;
+        align: center middle;
+    }
+    #prioritize-dialog Button {
+        margin: 0 1;
+    }
+    .priority-row {
+        height: auto;
+        width: 100%;
+    }
+    .priority-row Static {
+        width: 1fr;
+    }
+    .priority-row Select {
+        width: 16;
+    }
+    """
+
+    def __init__(self, changes: list[dict]) -> None:
+        """changes: list of {'id', 'title', 'priority'}."""
+        super().__init__()
+        self._changes = changes
+
+    def compose(self) -> ComposeResult:
+        from crew.models import VALID_PRIORITIES
+
+        with Vertical(id="prioritize-dialog"):
+            yield Label(f"Apply {len(self._changes)} priority changes?")
+            for i, change in enumerate(self._changes):
+                with Horizontal(classes="priority-row"):
+                    yield Static(
+                        f"  {change.get('title', change['id'])}"
+                    )
+                    yield Select(
+                        [(p, p) for p in VALID_PRIORITIES],
+                        value=change["priority"],
+                        id=f"priority-{i}",
+                        classes="priority-select",
+                    )
+            with Horizontal():
+                yield Button("Apply", variant="primary", id="btn-apply")
+                yield Button("Cancel", variant="default", id="btn-cancel")
+
+    @on(Button.Pressed)
+    def on_button(self, event: Button.Pressed) -> None:
+        btn_id = event.button.id or ""
+        if btn_id == "btn-apply":
+            result = {}
+            for i, change in enumerate(self._changes):
+                sel = self.query_one(f"#priority-{i}", Select)
+                val = sel.value
+                if isinstance(val, str):
+                    result[change["id"]] = val
+            self.dismiss(result)
+        elif btn_id == "btn-cancel":
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class _SuggestionPrompt(ModalScreen[bool]):
+    """Small modal asking if user wants to run the next suggested agent."""
+
+    BINDINGS = [
+        ("escape", "decline", "No"),
+        ("y", "accept", "Yes"),
+        ("n", "decline", "No"),
+    ]
+
+    DEFAULT_CSS = """
+    _SuggestionPrompt {
+        align: center middle;
+    }
+    #suggestion-dialog {
+        width: 50;
+        max-width: 80%;
+        height: auto;
+        padding: 1 2;
+        border: thick $accent;
+        background: $surface;
+    }
+    #suggestion-dialog Label {
+        width: 100%;
+        text-align: center;
+        margin-bottom: 1;
+    }
+    #suggestion-dialog Horizontal {
+        height: auto;
+        align: center middle;
+    }
+    #suggestion-dialog Button {
+        margin: 0 1;
+    }
+    """
+
+    def __init__(self, agent_name: str, chain_count: int) -> None:
+        super().__init__()
+        self._agent_name = agent_name
+        self._chain_count = chain_count
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="suggestion-dialog"):
+            yield Label(
+                f"Run {self._agent_name} next? "
+                f"({self._chain_count} agents in chain)"
+            )
+            with Horizontal():
+                yield Button("Yes (y)", variant="primary", id="btn-yes")
+                yield Button("No (n)", variant="default", id="btn-no")
+
+    @on(Button.Pressed, "#btn-yes")
+    def on_yes(self) -> None:
+        self.dismiss(True)
+
+    @on(Button.Pressed, "#btn-no")
+    def on_no(self) -> None:
+        self.dismiss(False)
+
+    def action_accept(self) -> None:
+        self.dismiss(True)
+
+    def action_decline(self) -> None:
+        self.dismiss(False)
+
+
 # --- Main app ---
 
 
@@ -767,6 +1140,7 @@ class CrewApp(App[None]):
         ("delete", "delete_task", "Delete"),
         ("D", "delete_task_permanent", "Delete (perm)"),
         ("t", "view_trash", "Trash"),
+        ("at", "open_agent_menu", "Crew (@)"),
     ]
 
     def compose(self) -> ComposeResult:
@@ -1101,6 +1475,325 @@ class CrewApp(App[None]):
         if self.query_one("#splash-container").display:
             return
         self.push_screen(TrashScreen())
+
+    # --- Agent crew ---
+
+    def action_open_agent_menu(self) -> None:
+        """Open the agent selection menu."""
+        if self.query_one("#splash-container").display:
+            return
+        has_task = self._get_selected_task_item() is not None
+        self.push_screen(
+            AgentMenuScreen(has_selected_task=has_task),
+            callback=self._on_agent_selected,
+        )
+
+    def _on_agent_selected(self, agent_name: str | None) -> None:
+        """Handle agent selection from the menu."""
+        if agent_name is None:
+            return
+        from crew.agents import AGENTS
+
+        agent = AGENTS[agent_name]
+        if agent["scope"] == "task":
+            item = self._get_selected_task_item()
+            if item is None:
+                return
+            self._run_agent_on_task(agent_name, item)
+        else:
+            self._run_agent_on_list(agent_name)
+
+    @work
+    async def _run_agent_on_task(
+        self, agent_name: str, task_item: TaskItem, chain_count: int = 1
+    ) -> None:
+        """Run a task-scoped agent and handle the result."""
+        from datetime import datetime
+
+        from crew.agents import AGENTS, run_agent
+        from crew.agents.base import check_config_permissions, get_api_key
+        from crew.config import load_tasks, save_tasks
+
+        # Check permissions
+        warning = check_config_permissions()
+        if warning:
+            self.notify(warning, severity="warning")
+
+        # Validate API key
+        try:
+            get_api_key()
+        except ValueError as e:
+            self.notify(str(e), severity="error")
+            return
+
+        self.notify(
+            f"{agent_name} agent working... "
+            f"({random.choice(SPINNER_WORDS)})"
+        )
+
+        try:
+            result = run_agent(agent_name, task=task_item.task_data)
+        except Exception as e:
+            self.notify(f"Agent error: {e}", severity="error")
+            return
+
+        # Store in history
+        task_item.task_data.setdefault("agent_history", []).append(
+            {
+                "agent": agent_name,
+                "output": result,
+                "timestamp": datetime.now().isoformat(),
+            }
+        )
+        task_item.refresh_label()
+
+        # Persist
+        try:
+            tasks = load_tasks()
+            task_id = task_item.task_data["id"]
+            updated = [
+                task_item.task_data if t["id"] == task_id else t
+                for t in tasks
+            ]
+            save_tasks(updated)
+        except Exception:
+            self.notify("Failed to save agent output", severity="error")
+
+        self.notify(f"{agent_name} complete!")
+
+        # Handle mutations
+        agent = AGENTS[agent_name]
+        if agent_name == "breakdown":
+            self._handle_breakdown_result(result, task_item.task_data)
+        elif agent_name == "prioritize":
+            self._handle_prioritize_result(result)
+
+        # Suggest next agent
+        suggests = agent.get("suggests_next")
+        if suggests:
+            self.call_from_thread(
+                self._prompt_next_agent,
+                suggests,
+                task_item,
+                chain_count,
+            )
+
+    @work
+    async def _run_agent_on_list(
+        self, agent_name: str, chain_count: int = 1
+    ) -> None:
+        """Run a list-scoped agent on all tasks."""
+        from crew.agents import AGENTS, run_agent
+        from crew.agents.base import check_config_permissions, get_api_key
+        from crew.config import load_tasks
+
+        warning = check_config_permissions()
+        if warning:
+            self.notify(warning, severity="warning")
+
+        try:
+            get_api_key()
+        except ValueError as e:
+            self.notify(str(e), severity="error")
+            return
+
+        all_tasks = load_tasks()
+        if not all_tasks:
+            self.notify("No tasks to process.", severity="warning")
+            return
+
+        self.notify(
+            f"{agent_name} agent working... "
+            f"({random.choice(SPINNER_WORDS)})"
+        )
+
+        try:
+            result = run_agent(agent_name, tasks=all_tasks)
+        except Exception as e:
+            self.notify(f"Agent error: {e}", severity="error")
+            return
+
+        self.notify(f"{agent_name} complete!")
+
+        # Show output overlay
+        self.push_screen(
+            AgentOutputOverlay(f"{agent_name} output", result)
+        )
+
+        # Handle mutations
+        agent = AGENTS[agent_name]
+        if agent_name == "prioritize":
+            self.call_from_thread(
+                self._handle_prioritize_result, result
+            )
+
+        # Suggest next
+        suggests = agent.get("suggests_next")
+        if suggests:
+            self.call_from_thread(
+                self._prompt_next_agent_list, suggests, chain_count
+            )
+
+    def _handle_breakdown_result(
+        self, result: str, parent_task: Task
+    ) -> None:
+        """Show breakdown confirmation modal."""
+        from crew.agents.breakdown import apply_breakdown
+        from crew.config import load_tasks
+
+        all_tasks = load_tasks()
+        existing_ids = {t["id"] for t in all_tasks}
+        subtasks = apply_breakdown(result, parent_task, existing_ids)
+        if not subtasks:
+            self.notify("No subtasks detected in output.")
+            return
+        titles = [t["title"] for t in subtasks]
+        self.push_screen(
+            ConfirmBreakdownModal(titles),
+            callback=self._on_breakdown_confirmed,
+        )
+
+    def _on_breakdown_confirmed(
+        self, titles: list[str] | None
+    ) -> None:
+        """Handle breakdown confirmation result."""
+        if titles is None or not titles:
+            self.notify("No subtasks created.")
+            return
+        self._create_subtasks(titles)
+
+    @work
+    async def _create_subtasks(self, titles: list[str]) -> None:
+        """Create subtask Task objects and persist them."""
+        from crew.config import load_tasks, save_tasks
+        from crew.models import create_task
+
+        all_tasks = load_tasks()
+        existing_ids = {t["id"] for t in all_tasks}
+        task_list = self.query_one("#task-list", ListView)
+        for title in titles:
+            new_task = create_task(
+                title=title, status="todo", existing_ids=existing_ids
+            )
+            existing_ids.add(new_task["id"])
+            all_tasks.append(new_task)
+            task_list.append(TaskItem(new_task))
+        save_tasks(all_tasks)
+        self.notify(f"Created {len(titles)} subtasks.")
+
+    def _handle_prioritize_result(self, result: str) -> None:
+        """Show prioritize confirmation modal."""
+        from crew.agents.prioritize import apply_prioritize
+        from crew.config import load_tasks
+
+        all_tasks = load_tasks()
+        updated = apply_prioritize(result, all_tasks)
+        if not updated:
+            self.notify("No priority assignments detected.")
+            return
+        changes = [
+            {
+                "id": t["id"],
+                "title": t.get("title", t["id"]),
+                "priority": t["priority"],
+            }
+            for t in updated
+        ]
+        self.push_screen(
+            ConfirmPrioritizeModal(changes),
+            callback=self._on_prioritize_confirmed,
+        )
+
+    def _on_prioritize_confirmed(
+        self, assignments: dict[str, str] | None
+    ) -> None:
+        """Handle prioritize confirmation result."""
+        if assignments is None or not assignments:
+            self.notify("No priority changes applied.")
+            return
+        self._apply_priorities(assignments)
+
+    @work
+    async def _apply_priorities(
+        self, assignments: dict[str, str]
+    ) -> None:
+        """Apply priority changes and persist."""
+        from crew.config import load_tasks, save_tasks
+
+        all_tasks = load_tasks()
+        for task in all_tasks:
+            if task["id"] in assignments:
+                task["priority"] = assignments[task["id"]]
+        save_tasks(all_tasks)
+
+        # Update visible TaskItems
+        for item in self.query(TaskItem):
+            if item.task_data.get("id") in assignments:
+                item.task_data["priority"] = assignments[
+                    item.task_data["id"]
+                ]
+                item.refresh_label()
+        self.notify(f"Applied {len(assignments)} priority changes.")
+
+    def _prompt_next_agent(
+        self, agent_name: str, task_item: TaskItem, chain_count: int
+    ) -> None:
+        """Prompt user to run the suggested next agent (task-scoped)."""
+        count = chain_count + 1
+        self.push_screen(
+            _SuggestionPrompt(agent_name, count),
+            callback=lambda accepted: self._on_suggestion_response(
+                accepted, agent_name, task_item, count
+            ),
+        )
+
+    def _prompt_next_agent_list(
+        self, agent_name: str, chain_count: int
+    ) -> None:
+        """Prompt user to run the suggested next agent (list-scoped)."""
+        count = chain_count + 1
+        self.push_screen(
+            _SuggestionPrompt(agent_name, count),
+            callback=lambda accepted: self._on_suggestion_response_list(
+                accepted, agent_name, count
+            ),
+        )
+
+    def _on_suggestion_response(
+        self,
+        accepted: bool,
+        agent_name: str,
+        task_item: TaskItem,
+        chain_count: int,
+    ) -> None:
+        """Handle suggestion prompt response for task-scoped."""
+        if accepted:
+            from crew.agents import AGENTS
+
+            agent = AGENTS[agent_name]
+            if agent["scope"] == "task":
+                self._run_agent_on_task(
+                    agent_name, task_item, chain_count
+                )
+            else:
+                self._run_agent_on_list(agent_name, chain_count)
+
+    def _on_suggestion_response_list(
+        self, accepted: bool, agent_name: str, chain_count: int
+    ) -> None:
+        """Handle suggestion prompt response for list-scoped."""
+        if accepted:
+            from crew.agents import AGENTS
+
+            agent = AGENTS[agent_name]
+            if agent["scope"] == "list":
+                self._run_agent_on_list(agent_name, chain_count)
+            else:
+                # Would need a task item — skip
+                self.notify(
+                    f"Cannot run task-scoped agent '{agent_name}' "
+                    "without a selected task."
+                )
 
     # --- Shared helpers ---
 
